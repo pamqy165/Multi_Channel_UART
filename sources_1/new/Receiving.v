@@ -24,10 +24,10 @@ module Receiving #(
     parameter FIFO_DEPTH             = 16,
     parameter FIFO_DEPTH_WIDTH       = 4,
     parameter FIFO_THRESHOLD         = 16,
-    parameter REG32_OVERTIME_TIMEOUT = 262_144,
-    parameter REG32_OVERTIME_WIDTH   = 18,
-    parameter FIFO_OVERTIME_TIMEOUT  = 1_048_576,
-    parameter FIFO_OVERTIME_WIDTH    = 20
+    parameter REG32_OVERTIME_TIMEOUT = 16 * 12 + 20,      // Doi max 12 bit
+    parameter REG32_OVERTIME_WIDTH   = 8,
+    parameter FIFO_OVERTIME_TIMEOUT  = 16 * 12 * 4 + 20,   // Doi max 1 word
+    parameter FIFO_OVERTIME_WIDTH    = 10
 )(
     input  wire         clk,
     input  wire         baud16_en,
@@ -79,6 +79,7 @@ Receiving_FIFOS #(
 ) receiving_fifos (
     .clk                      (clk),
     .rst_n                    (rst_n),
+    .baud16_en                (baud16_en),
     .fifo_data                (rx_fifo_data),
     .fifo_en                  (rx_fifo_write),
     .cpu_read                 (cpu_read),

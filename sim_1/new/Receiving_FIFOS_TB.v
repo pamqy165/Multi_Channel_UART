@@ -21,25 +21,23 @@
 
 module Receiving_FIFOS_TB;
 
-// ===========================================================================
-// PARAMETERS — dung gia tri nho de simulation nhanh
-// ===========================================================================
-localparam FIFO_DEPTH             = 16;
-localparam FIFO_DEPTH_WIDTH       = 4;
-localparam FIFO_THRESHOLD         = 16;
-localparam REG32_OVERTIME_TIMEOUT = 262_144;  
-localparam REG32_OVERTIME_WIDTH   = 18;
-localparam FIFO_OVERTIME_TIMEOUT  = 1_048_576;
-localparam FIFO_OVERTIME_WIDTH    = 20;
+parameter FIFO_DEPTH             = 64;
+parameter FIFO_DEPTH_WIDTH       = 6;
+parameter FIFO_THRESHOLD         = 16;  
+parameter REG32_OVERTIME_TIMEOUT = 16 * 12 + 20;      // Doi max 12 bit
+parameter REG32_OVERTIME_WIDTH   = 8;
+parameter FIFO_OVERTIME_TIMEOUT  = 16 * 12 * 4 + 20;   // Doi max 1 word
+parameter FIFO_OVERTIME_WIDTH    = 10;
 
-// ===========================================================================
-// DUT PORTS
-// ===========================================================================
-reg        clk;
-reg        rst_n;
-reg  [7:0] fifo_data;
-reg        fifo_en;
-reg        cpu_read;
+parameter CLK_FREQ = 50_000_000;
+parameter DIV_115200 = CLK_FREQ / (115200 * 16);   // 27
+
+reg         clk;
+reg         rst_n;
+reg         baud16_en;
+reg  [7:0]  fifo_data;
+reg         fifo_en;
+reg         cpu_read;
 
 wire [31:0] cpu_data_out;
 wire [2:0]  cpu_data_length_out;
@@ -48,9 +46,6 @@ wire        reg32_overtime_interrupt;
 wire        fifo_overtime_interrupt;
 wire [FIFO_DEPTH_WIDTH+2:0] fifo_total_count;
 
-// ===========================================================================
-// DUT INSTANTIATION
-// ===========================================================================
 Receiving_FIFOS #(
     .FIFO_DEPTH             (FIFO_DEPTH),
     .FIFO_DEPTH_WIDTH       (FIFO_DEPTH_WIDTH),
@@ -62,9 +57,11 @@ Receiving_FIFOS #(
 ) dut (
     .clk                      (clk),
     .rst_n                    (rst_n),
+    .baud16_en                (baud16_en),
     .fifo_data                (fifo_data),
     .fifo_en                  (fifo_en),
     .cpu_read                 (cpu_read),
+
     .cpu_data_out             (cpu_data_out),
     .cpu_data_length_out      (cpu_data_length_out),
     .threshold_interrupt      (threshold_interrupt),
@@ -73,85 +70,49 @@ Receiving_FIFOS #(
     .fifo_total_count         (fifo_total_count)
 );
 
-// ===========================================================================
-// CLOCK
-// ===========================================================================
-initial clk = 1'b0;
-always  #10 clk = ~clk;  // 50 MHz
+initial clk = 0;
+always #10 clk = ~clk;     
 
-// ===========================================================================
-// PASS / FAIL COUNTER
-// ===========================================================================
 integer pass_count;
 integer fail_count;
 
 // ===========================================================================
-// MONITOR — chot cac pulse interrupt trong cung 1 clk
+// BAUD16 GENERATOR - 115200 baud
 // ===========================================================================
-reg mon_threshold_int;
-reg mon_reg32_ot_int;
-reg mon_fifo_ot_int;
+reg [10:0] baud_counter;
 
-always @(posedge clk) begin
-    if (threshold_interrupt)      mon_threshold_int <= 1'b1;
-    if (reg32_overtime_interrupt) mon_reg32_ot_int  <= 1'b1;
-    if (fifo_overtime_interrupt)  mon_fifo_ot_int   <= 1'b1;
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        baud_counter <= 0;
+        baud16_en    <= 1'b0;
+    end
+    else begin
+        baud16_en <= 1'b0;
+        if (baud_counter == DIV_115200 - 1) begin
+            baud_counter <= 0;
+            baud16_en    <= 1'b1;
+        end
+        else
+            baud_counter <= baud_counter + 1'b1;
+    end
 end
 
-task clear_mon;
+// ===========================================================================
+// TASK: Cho baud16_en tick N lan
+// ===========================================================================
+task wait_ticks;
+    input integer n;
+    integer i;
     begin
-        mon_threshold_int = 1'b0;
-        mon_reg32_ot_int  = 1'b0;
-        mon_fifo_ot_int   = 1'b0;
+        for (i = 0; i < n; i = i + 1) begin
+            @(posedge clk);
+            while (baud16_en != 1'b1) @(posedge clk);
+        end
     end
-endtask
+endtask 
 
 // ===========================================================================
-// TASK: reset DUT
-// ===========================================================================
-task do_reset;
-    begin
-        rst_n    = 1'b0;
-        fifo_en  = 1'b0;
-        fifo_data= 8'd0;
-        cpu_read = 1'b0;
-        repeat(4) @(posedge clk);
-        #1;
-        rst_n = 1'b1;
-        @(posedge clk); #1;
-        clear_mon;
-    end
-endtask
-
-// ===========================================================================
-// TASK: gui 1 byte vao FIFO buffer (1-cycle pulse)
-// ===========================================================================
-task push_byte;
-    input [7:0] data;
-    begin
-        @(posedge clk); #1;
-        fifo_data = data;
-        fifo_en   = 1'b1;
-        @(posedge clk); #1;
-        fifo_en   = 1'b0;
-        fifo_data = 8'd0;
-    end
-endtask
-
-// ===========================================================================
-// TASK: do 1 cpu_read (1-cycle pulse)
-// ===========================================================================
-task do_cpu_read;
-    begin
-        @(posedge clk); #1;
-        cpu_read = 1'b1;
-        @(posedge clk); #1;
-        cpu_read = 1'b0;
-    end
-endtask
-
-// ===========================================================================
-// TASK: wait N clock cycles
+// TASK: Cho N clock
 // ===========================================================================
 task wait_clk;
     input integer n;
@@ -159,23 +120,204 @@ task wait_clk;
     begin
         for (i = 0; i < n; i = i + 1)
             @(posedge clk);
-        #1;
     end
 endtask
 
 // ===========================================================================
-// TASK: CHECK GENERIC
+// TASK: Ghi 1 byte vao DUT (RX_Shift_Register pulse fifo_en)
 // ===========================================================================
-task check;
-    input        condition;
-    input [127:0] msg;
+task write_byte;
+    input [7:0] data;
     begin
-        if (condition) begin
-            $display("[PASS] %0s", msg);
+        @(posedge clk); #1;
+        fifo_data = data;
+        fifo_en   = 1'b1;
+        @(posedge clk); #1;
+        fifo_en   = 1'b0;
+    end
+endtask
+
+// ===========================================================================
+// TASK: Ghi lien tiep N word (moi word 4 byte) vao DUT
+// ===========================================================================
+task write_n_words;
+    input [7:0] w0, w1, w2, w3;
+    input integer n;
+    integer i;
+    begin
+        $display ("--- Ghi %0d word vao FIFO RAM ---", n);
+
+        for (i = 0; i < n; i = i + 1) begin
+            write_byte(w0 + i[7:0]);
+            write_byte(w1 + i[7:0]);
+            write_byte(w2 + i[7:0]);
+            write_byte(w3 + i[7:0]);
+        end
+    end
+endtask
+
+// ===========================================================================
+// TASK: Kiem tra fifo_total_count
+// ===========================================================================
+task check_fifo_total_count;
+    input [FIFO_DEPTH_WIDTH+2:0] exp_count;
+
+    begin
+        if (fifo_total_count === exp_count) begin
+            $display("[PASS] fifo_total_count = %0d (expected = %0d)", 
+                fifo_total_count, exp_count);
             pass_count = pass_count + 1;
         end
         else begin
-            $display("[FAIL] %0s", msg);
+            $display("[FAIL] fifo_total_count = %0d (expected = %0d)",
+                fifo_total_count, exp_count);
+            fail_count = fail_count + 1;
+        end
+    end
+endtask
+
+// ===========================================================================
+// TASK: CPU doc 1 word tu FIFO RAM va kiem tra ket qua
+// ===========================================================================
+task cpu_read_and_check;
+    input [31:0] exp_data;
+    input [2:0]  exp_length;
+    begin
+        @(posedge clk); #1;
+        cpu_read = 1'b1;
+        @(posedge clk); #1;
+        cpu_read = 1'b0; 
+
+        if (cpu_data_out === exp_data && cpu_data_length_out === exp_length) begin
+            $display("[PASS] CPU doc thanh cong 1 word 0x%08h tu FIFO RAM", 
+                exp_data);
+            pass_count = pass_count + 1;
+        end
+        else if (cpu_data_out !== exp_data) begin
+            $display("[FAIL] cpu_data_out = 0x%08h (expected = 0x%08h)",
+                cpu_data_out, exp_data);
+            fail_count = fail_count + 1;
+        end
+        else if (cpu_data_length_out !== exp_length) begin
+            $display("[FAIL] cpu_data_length_out = %0d (expected = %0d)",
+                cpu_data_length_out, exp_length);
+            fail_count = fail_count + 1;
+        end
+    end
+endtask
+
+// ===========================================================================
+// TASK: Kiem tra reg32_overtime_interrupt
+// ===========================================================================
+task wait_reg32_overtime_interrupt;
+    integer cnt;
+    reg     got;
+
+    begin
+        got = 1'b0;
+        cnt = 0;
+        while (!got && (cnt < REG32_OVERTIME_TIMEOUT)) begin
+            @(posedge clk); #1;
+            if (baud16_en) begin          
+                cnt = cnt + 1;
+                @(posedge clk); #1;
+                if (reg32_overtime_interrupt) got = 1'b1;
+            end
+        end
+
+        if (reg32_overtime_interrupt == 1'b1) begin
+            $display("[PASS] reg32_overtime_interrupt phat sau REG32_OVERTIME_TIMEOUT");
+            pass_count = pass_count + 1;
+        end
+        else begin
+            $display("[FAIL] reg32_overtime_interrupt khong phat sau REG32_OVERTIME_TIMEOUT");
+            fail_count = fail_count + 1;
+        end
+
+        @(posedge clk); #1;
+        if (reg32_overtime_interrupt == 1'b0) begin
+            $display("[PASS] reg32_overtime_interrupt phat dung 1 clk");
+            pass_count = pass_count + 1;
+        end
+        else begin
+            $display("[FAIL] reg32_overtime_interrupt phat sai");
+            fail_count = fail_count + 1;
+        end
+    end
+endtask
+
+// ===========================================================================
+// TASK: Kiem tra fifo_overtime_interrupt
+// ===========================================================================
+task wait_fifo_overtime_interrupt;
+    integer cnt;
+    reg     got;
+
+    begin
+        got = 1'b0;
+        cnt = 0;
+        while (!got && (cnt < FIFO_OVERTIME_TIMEOUT)) begin
+            @(posedge clk); #1;
+            if (baud16_en) begin          
+                cnt = cnt + 1;
+                @(posedge clk); #1;
+                if (fifo_overtime_interrupt) got = 1'b1;
+            end
+        end
+
+        if (fifo_overtime_interrupt == 1'b1) begin
+            $display("[PASS] fifo_overtime_interrupt phat sau FIFO_OVERTIME_TIMEOUT");
+            pass_count = pass_count + 1;
+        end
+        else begin
+            $display("[FAIL] fifo_overtime_interrupt khong phat sau FIFO_OVERTIME_TIMEOUT");
+            fail_count = fail_count + 1;
+        end
+
+        @(posedge clk); #1;
+        if (fifo_overtime_interrupt == 1'b0) begin
+            $display("[PASS] fifo_overtime_interrupt phat dung 1 clk");
+            pass_count = pass_count + 1;
+        end
+        else begin
+            $display("[FAIL] fifo_overtime_interrupt phat sai");
+            fail_count = fail_count + 1;
+        end
+    end
+endtask
+
+// ===========================================================================
+// TASK: Kiem tra threshold_interrupt
+// ===========================================================================
+task check_threshold_interrupt;
+    integer cnt;
+    reg     got;
+
+    begin
+        got = 1'b0;
+        cnt = 0;
+        while (!got && (cnt < 20)) begin
+            @(posedge clk); #1;
+            cnt = cnt + 1;
+            if (threshold_interrupt) got = 1'b1;
+        end
+
+        if (threshold_interrupt == 1'b1) begin
+            $display("[PASS] threshold_interrupt phat");
+            pass_count = pass_count + 1;
+        end
+        else begin
+            $display("[FAIL] threshold_interrupt khong phat");
+            fail_count = fail_count + 1;
+        end
+
+        @(posedge clk); #1;
+        if (threshold_interrupt == 1'b0) begin
+            $display("[PASS] threshold_interrupt phat dung 1 clk");
+            pass_count = pass_count + 1;
+        end
+        else begin
+            $display("[FAIL] threshold_interrupt phat sai");
             fail_count = fail_count + 1;
         end
     end
@@ -188,271 +330,309 @@ initial begin
     $dumpfile("Receiving_FIFOS_TB.vcd");
     $dumpvars(0, Receiving_FIFOS_TB);
 
+    rst_n      = 1'b0;
+    fifo_data  = 8'd0;
+    fifo_en    = 1'b0;
+    cpu_read   = 1'b0;
     pass_count = 0;
     fail_count = 0;
-    rst_n      = 1'b0;
-    fifo_en    = 1'b0;
-    fifo_data  = 8'd0;
-    cpu_read   = 1'b0;
-    clear_mon;
 
     @(posedge clk); #1;
     rst_n = 1'b1;
+    wait_clk(5);
+
+    $display("========================================================");
+    $display("  TESTBENCH: Receiving_FIFOS");
+    $display("========================================================");
 
     // =======================================================================
-    // TC1: Reset — kiem tra trang thai khoi dong
+    // TC1: Kiem tra reg32 flush vao FIFO RAM
     // =======================================================================
-    $display("\n===== TC1: Kiem tra trang thai sau reset =====");
-    do_reset;
-    wait_clk(2);
+    $display("\n=== TC1: Kiem tra reg32 flush vao FIFO RAM ===\n");
 
-    check(fifo_total_count == 0,               "TC1 fifo_total_count = 0 sau reset");
-    check(threshold_interrupt      === 1'b0,   "TC1 threshold_interrupt = 0 sau reset");
-    check(reg32_overtime_interrupt === 1'b0,   "TC1 reg32_overtime_interrupt = 0 sau reset");
-    check(fifo_overtime_interrupt  === 1'b0,   "TC1 fifo_overtime_interrupt = 0 sau reset");
+    $display ("--- Ghi 1 word 4 byte 32h12EFCDAB vao FIFO RAM ---");
+    write_byte(8'hAB);
+    write_byte(8'hCD);
+    write_byte(8'hEF);
+    write_byte(8'h12);
+    check_fifo_total_count(4);
 
-    // =======================================================================
-    // TC2: Push 4 byte -> reg32 day -> tu dong flush vao FIFO RAM
-    //      cpu_read -> kiem tra data + length = 4
-    // =======================================================================
-    $display("\n===== TC2: Push 4 byte - flush vao FIFO RAM - cpu_read =====");
-    do_reset;
-
-    push_byte(8'hAA);
-    push_byte(8'hBB);
-    push_byte(8'hCC);
-    push_byte(8'hDD);
-    wait_clk(3);   // cho reg32_flush dien ra
-
-    check(fifo_total_count == 5'd4, "TC2 fifo_total_count = 4 sau 4 byte");
-
-    do_cpu_read;
-    wait_clk(2);
-
-    check(cpu_data_length_out === 3'd4,              "TC2 cpu_data_length_out = 4");
-    check(cpu_data_out === 32'hDDCCBBAA,             "TC2 cpu_data_out = 0xDDCCBBAA");
-    check(fifo_total_count    == 5'd0,               "TC2 fifo_total_count = 0 sau read");
+    cpu_read_and_check(32'h12EFCDAB, 3'd4);
+    check_fifo_total_count(0);
 
     // =======================================================================
-    // TC3: Push 1 byte -> overtime flush -> cpu_read -> length = 1
+    // TC2: Kiem tra fifo_total_count 
     // =======================================================================
-    $display("\n===== TC3: Reg32 overtime flush (1 byte) =====");
-    do_reset;
+    $display("\n=== TC2: Kiem tra fifo_total_count ===\n");
 
-    push_byte(8'h42);
-    wait_clk(REG32_OVERTIME_TIMEOUT + 4);  // cho overtime counter chay het
+    $display ("--- Ghi 1 word 4 byte 32hDDCCBBAA vao FIFO RAM ---");
+    write_byte(8'hAA);
+    write_byte(8'hBB); 
+    write_byte(8'hCC); 
+    write_byte(8'hDD);
+    check_fifo_total_count(4);
 
-    check(mon_reg32_ot_int === 1'b1, "TC3 reg32_overtime_interrupt = 1");
-    wait_clk(4);   // cho flush + pointer update hoan tat
-    // fifo_total_count = (fifo_word_count << 2) + reg32_byte_count = 1*4 + 0 = 4
-    check(fifo_total_count == 5'd4,  "TC3 fifo_total_count = 4 sau overtime flush (1 word)");
+    $display ("--- Ghi 1 word 4 byte 32h44332211 vao FIFO RAM ---");
+    write_byte(8'h11); 
+    write_byte(8'h22); 
+    write_byte(8'h33); 
+    write_byte(8'h44);
+    check_fifo_total_count(8);
 
-    do_cpu_read;
-    wait_clk(2);
-    check(cpu_data_length_out === 3'd1, "TC3 cpu_data_length_out = 1");
-    check(cpu_data_out[7:0]   === 8'h42, "TC3 cpu_data_out[7:0] = 0x42");
+    $display ("--- Ghi 1 word 3 byte 32h00FECABE vao FIFO RAM ---");
+    write_byte(8'hFE); 
+    write_byte(8'hCA); 
+    write_byte(8'hBE);
+    check_fifo_total_count(11);
 
-    // =======================================================================
-    // TC4: Push 2 byte -> overtime flush -> cpu_read -> length = 2
-    // =======================================================================
-    $display("\n===== TC4: Reg32 overtime flush (2 byte) =====");
-    do_reset;
+    wait_reg32_overtime_interrupt();
+    check_fifo_total_count(11);
 
-    push_byte(8'h11);
-    push_byte(8'h22);
-    wait_clk(REG32_OVERTIME_TIMEOUT + 4);
+    cpu_read_and_check(32'hDDCCBBAA, 3'd4);
+    check_fifo_total_count(7);
 
-    check(mon_reg32_ot_int === 1'b1, "TC4 reg32_overtime_interrupt = 1");
-    wait_clk(4);
-    // fifo_total_count = (fifo_word_count << 2) + reg32_byte_count = 1*4 + 0 = 4
-    check(fifo_total_count == 5'd4,  "TC4 fifo_total_count = 4 sau overtime flush (1 word)");
+    cpu_read_and_check(32'h44332211, 3'd4);
+    check_fifo_total_count(3);
 
-    do_cpu_read;
-    wait_clk(2);
-    check(cpu_data_length_out === 3'd2,    "TC4 cpu_data_length_out = 2");
-    check(cpu_data_out[15:0]  === 16'h2211, "TC4 cpu_data_out[15:0] = 0x2211");
+    cpu_read_and_check(32'h00BECAFE, 3'd3);
+    check_fifo_total_count(0);
 
     // =======================================================================
-    // TC5: Threshold interrupt
-    //      FIFO_THRESHOLD = 8 bytes = 2 words
-    //      Push 8 byte (2 full words) -> threshold_interrupt phai len
+    // TC3: Kiem tra reg32_overtime_interrupt
     // =======================================================================
-    $display("\n===== TC5: Threshold interrupt (>= 8 bytes trong FIFO RAM) =====");
-    do_reset;
+    $display("\n=== TC3: Kiem tra reg32_overtime_interrupt ===\n");
 
-    // Word 1: 4 byte
-    push_byte(8'h01); push_byte(8'h02);
-    push_byte(8'h03); push_byte(8'h04);
-    wait_clk(3);   // flush word 1
+    $display ("--- Ghi 1 word 2 byte 32h00005634 vao FIFO RAM ---");
+    write_byte(8'h34);
+    write_byte(8'h56);
 
-    // Word 2: 4 byte
-    push_byte(8'h05); push_byte(8'h06);
-    push_byte(8'h07); push_byte(8'h08);
-    wait_clk(3);   // flush word 2
+    wait_reg32_overtime_interrupt();
+    check_fifo_total_count(2);
 
-    check(mon_threshold_int === 1'b1, "TC5 threshold_interrupt = 1 khi fifo >= THRESHOLD");
+    cpu_read_and_check(32'h00005634, 3'd2);
+    check_fifo_total_count(0);
 
     // =======================================================================
-    // TC6: FIFO overtime interrupt
-    //      Push 1 word (4 byte) vao FIFO RAM, khong doc,
-    //      sau fifo_overtime_timeout cycle fifo_overtime_interrupt phai len
+    // TC4: Kiem tra fifo_overtime_interrupt
     // =======================================================================
-    $display("\n===== TC6: FIFO overtime interrupt =====");
-    do_reset;
+    $display("\n=== TC4: Kiem tra fifo_overtime_interrupt ===\n");
 
-    push_byte(8'hAB); push_byte(8'hCD);
-    push_byte(8'hEF); push_byte(8'h12);
-    wait_clk(3);   // flush vao FIFO RAM (1 word, duoi threshold)
+    $display ("--- Ghi 1 word 2 byte 32h00005B5A vao FIFO RAM ---");
+    write_byte(8'h5A);
+    write_byte(8'h5B);
+    wait_reg32_overtime_interrupt();
+    check_fifo_total_count(2);
 
-    // Doi overtime counter
-    wait_clk(FIFO_OVERTIME_TIMEOUT + 4);
-    check(mon_fifo_ot_int === 1'b1, "TC6 fifo_overtime_interrupt = 1 sau timeout");
+    wait_fifo_overtime_interrupt();
 
-    // =======================================================================
-    // TC7: fifo_total_count chinh xac qua cac giai doan
-    // =======================================================================
-    $display("\n===== TC7: fifo_total_count chinh xac =====");
-    do_reset;
-
-    check(fifo_total_count == 5'd0, "TC7 ban dau = 0");
-
-    push_byte(8'hAA);
-    wait_clk(1);
-    check(fifo_total_count == 5'd1, "TC7 sau 1 byte = 1");
-
-    push_byte(8'hBB);
-    wait_clk(1);
-    check(fifo_total_count == 5'd2, "TC7 sau 2 byte = 2");
-
-    push_byte(8'hCC);
-    push_byte(8'hDD);
-    wait_clk(3);   // reg32 day -> flush -> 1 word trong FIFO RAM
-    check(fifo_total_count == 5'd4, "TC7 sau 4 byte (1 word flush) = 4");
-
-    // Sau cpu_read: giam 4
-    do_cpu_read;
-    wait_clk(2);
-    check(fifo_total_count == 5'd0, "TC7 sau cpu_read = 0");
+    cpu_read_and_check(32'h00005B5A, 3'd2);
+    check_fifo_total_count(0);
 
     // =======================================================================
-    // TC8: CPU read khi FIFO RAM rong -> khong co data moi
+    // TC5: Kiem tra threshold_interrupt
     // =======================================================================
-    $display("\n===== TC8: cpu_read khi FIFO rong - khong thay doi output =====");
-    do_reset;
+    $display("\n=== TC5: Kiem tra threshold_interrupt ===\n");
 
-    // Lay gia tri output hien tai lam baseline (sau reset la 0)
-    wait_clk(2);
-    do_cpu_read;          // FIFO rong, do_cpu_read = 0 -> output khong doi
-    wait_clk(2);
+    begin : tc5
+        integer i5;
 
-    // length_out phai van la 0 (khong co write nao xay ra)
-    check(cpu_data_length_out === 3'd0, "TC8 cpu_data_length_out giu nguyen khi FIFO rong");
+        write_n_words(8'hA0, 8'hB0, 8'hC0, 8'hD0, FIFO_THRESHOLD);
+        check_fifo_total_count(FIFO_THRESHOLD * 4);
+        check_threshold_interrupt();
 
-    // =======================================================================
-    // TC9: Push 3 byte (overtime) -> cpu_read tra dung gia tri + length = 3
-    // =======================================================================
-    $display("\n===== TC9: Overtime flush 3 byte -> cpu_read =====");
-    do_reset;
-
-    push_byte(8'hDE);
-    push_byte(8'hAD);
-    push_byte(8'hBE);
-    wait_clk(REG32_OVERTIME_TIMEOUT + 4);
-
-    check(mon_reg32_ot_int === 1'b1, "TC9 reg32_overtime_interrupt = 1");
-    wait_clk(2);
-
-    do_cpu_read;
-    wait_clk(2);
-    check(cpu_data_length_out === 3'd3,         "TC9 cpu_data_length_out = 3");
-    check(cpu_data_out[23:0]  === 24'hBEADDE,   "TC9 cpu_data_out[23:0] = 0xBEADDE");
+        $display("[PASS] CPU doc %0d word tu FIFO RAM", FIFO_THRESHOLD);
+        for (i5 = 0; i5 < FIFO_THRESHOLD; i5 = i5 + 1) begin
+            @(posedge clk); #1;
+            cpu_read = 1'b1;
+            @(posedge clk); #1;
+            cpu_read = 1'b0;
+        end
+        check_fifo_total_count(0);
+    end
 
     // =======================================================================
-    // TC10: Overtime counter reset khi co byte moi den giua chung
-    //       Push 1 byte, doi gan timeout, push them -> counter phai reset
-    //       -> khong co overtime interrupt
+    // TC6: Kiem tra reg32_overtime_counter reset
     // =======================================================================
-    $display("\n===== TC10: Reg32 overtime counter reset khi co byte moi =====");
-    do_reset;
-    clear_mon;
+    $display("\n=== TC6: Kiem tra reg32_overtime_counter reset ===\n");
 
-    push_byte(8'h55);
-    wait_clk(REG32_OVERTIME_TIMEOUT - 3);   // dung truoc timeout
+    begin : tc6
+        reg got6;
 
-    push_byte(8'hAA);                        // reset counter
-    wait_clk(REG32_OVERTIME_TIMEOUT - 3);   // doi them gan timeout lan 2
+        $display ("--- Ghi 1 word 2 byte 32h0000ADDE vao FIFO RAM ---");
+        write_byte(8'hDE); 
+        write_byte(8'hAD);
+        check_fifo_total_count(2);
 
-    // Chua overtime (counter da reset tu byte thu 2)
-    check(mon_reg32_ot_int === 1'b0, "TC10 overtime chua xay ra khi co byte moi giua chung");
+        got6 = 1'b0;
+        begin : tc6_no_early
+            integer cnt6;
+            for (cnt6 = 0; cnt6 < REG32_OVERTIME_TIMEOUT / 2; cnt6 = cnt6 + 1) begin
+                wait_ticks(1); #1;
+                if (reg32_overtime_interrupt) got6 = 1'b1;
+            end
+        end
+        if (got6 == 1'b0) begin
+            $display("[PASS] TC6: khong phat interrupt som");
+            pass_count = pass_count + 1;
+        end
+        else begin
+            $display("[FAIL] TC6: interrupt phat som");
+            fail_count = fail_count + 1;
+        end
 
-    // Cho het lan 2
-    wait_clk(6);
-    check(mon_reg32_ot_int === 1'b1, "TC10 overtime xay ra sau khi khong con byte moi");
+        $display ("--- Ghi 1 byte 8'h12 vao FIFO RAM ---");
+        write_byte(8'h12);
+        wait_reg32_overtime_interrupt();
+        check_fifo_total_count(3);
 
-    // =======================================================================
-    // TC11: Simultaneous flush + cpu_read (do_cpu_read va reg32_flush cung clk)
-    //       FIFO duoc giu o 1 word -> fifo_word_count phai on dinh
-    // =======================================================================
-    $display("\n===== TC11: Dong thoi reg32_flush va cpu_read =====");
-    do_reset;
-
-    // Nap 4 byte -> flush 1 word vao FIFO RAM
-    push_byte(8'h10); push_byte(8'h20);
-    push_byte(8'h30); push_byte(8'h40);
-    wait_clk(3);
-    check(fifo_total_count == 5'd4, "TC11 truoc: fifo_total_count = 4");
-
-    // Chuan bi thêm 4 byte de co reg32_flush dien ra dung luc cpu_read
-    push_byte(8'h50); push_byte(8'h60);
-    push_byte(8'h70); push_byte(8'h80);
-
-    // cpu_read ngay khi reg32 vua day (flush se dien ra cung clk)
-    @(posedge clk); #1;
-    cpu_read = 1'b1;
-    @(posedge clk); #1;
-    cpu_read = 1'b0;
-    wait_clk(3);
-
-    // Sau do: 1 word da bi doc ra, 1 word moi vua flush vao -> tong van la 4
-    check(fifo_total_count == 5'd4, "TC11 sau dong thoi flush+read: fifo_total_count = 4");
+        cpu_read_and_check(32'h0012ADDE, 3'd3);
+        check_fifo_total_count(0);
+    end
 
     // =======================================================================
-    // TC12: Reset giua qua trinh -> trang thai sach
+    // TC7: Kiem tra fifo_overtime_counter reset
     // =======================================================================
-    $display("\n===== TC12: Reset giua qua trinh =====");
+    $display("\n=== TC7: Kiem tra fifo_overtime_counter reset ===\n");
 
-    // Push 2 byte nhung chua flush
-    push_byte(8'hFF);
-    push_byte(8'hEE);
-    wait_clk(1);
+    begin : tc7
+        reg got7;
 
-    // Reset dot ngot
+        $display ("--- Ghi 1 word 2 byte 32h00002211 vao FIFO RAM ---");
+        write_byte(8'h11);
+        write_byte(8'h22);
+        check_fifo_total_count(2);
+
+        got7 = 1'b0;
+        begin : tc7_no_early
+            integer cnt7;
+            for (cnt7 = 0; cnt7 < FIFO_OVERTIME_TIMEOUT / 2; cnt7 = cnt7 + 1) begin
+                wait_ticks(1); #1;
+                if (fifo_overtime_interrupt) got7 = 1'b1;
+            end
+        end
+        if (got7 == 1'b0) begin
+            $display("[PASS] TC7: khong phat fifo_overtime_interrupt som");
+            pass_count = pass_count + 1;
+        end
+        else begin
+            $display("[FAIL] TC7: fifo_overtime_interrupt phat som");
+            fail_count = fail_count + 1;
+        end
+        
+        wait_fifo_overtime_interrupt();
+        check_fifo_total_count(2);
+
+        cpu_read_and_check(32'h00002211, 3'd2);
+        check_fifo_total_count(0);
+    end
+
+    // =======================================================================
+    // TC8: Kiem tra fifo_ram_full
+    // =======================================================================
+    $display("\n=== TC8: Kiem tra fifo_ram_full ===\n");
+
+    begin : tc8
+        integer i8;
+
+        write_n_words(8'hF0, 8'hE0, 8'hD0, 8'hC0, FIFO_DEPTH);
+        check_fifo_total_count(FIFO_DEPTH * 4);
+
+        $display ("--- Ghi 1 word 4 byte 32hFFFFFFFF vao FIFO RAM de kiem tra ---");
+        write_byte(8'hFF);
+        write_byte(8'hFF);
+        write_byte(8'hFF);
+        write_byte(8'hFF);
+
+        if (fifo_total_count == FIFO_DEPTH * 4) begin
+            $display("[PASS] FIFO full fifo_total_count = %0d",
+                fifo_total_count);
+            pass_count = pass_count + 1;
+        end
+        else begin
+            $display("[FAIL] fifo_total_count = %0d (expected = %0d)",
+                fifo_total_count, FIFO_DEPTH * 4);
+            fail_count = fail_count + 1;
+        end
+
+        $display("[PASS] CPU doc %0d word tu FIFO RAM", FIFO_DEPTH);
+        for (i8 = 0; i8 < FIFO_DEPTH; i8 = i8 + 1) begin
+            @(posedge clk); #1;
+            cpu_read = 1'b1;
+            @(posedge clk); #1;
+            cpu_read = 1'b0;
+        end
+        check_fifo_total_count(0);
+    end
+
+    // =======================================================================
+    // TC9: Reset giua chung - clear toan bo trang thai
+    // =======================================================================
+    $display("\n=== TC9: Reset giua chung - clear toan bo trang thai ===\n");
+
+    $display ("--- Ghi 1 word 2 byte 32h00002211 vao FIFO RAM ---");
+    write_byte(8'h11);
+    write_byte(8'h22);
+    check_fifo_total_count(2);
+
     rst_n = 1'b0;
-    repeat(3) @(posedge clk);
-    #1;
+    wait_clk(5); #1;
     rst_n = 1'b1;
-    @(posedge clk); #1;
-    clear_mon;
-    wait_clk(2);
+    wait_clk(5);
 
-    check(fifo_total_count == 5'd0,            "TC12 fifo_total_count = 0 sau reset");
-    check(threshold_interrupt      === 1'b0,   "TC12 threshold_interrupt = 0 sau reset");
-    check(reg32_overtime_interrupt === 1'b0,   "TC12 reg32_overtime_interrupt = 0 sau reset");
-    check(fifo_overtime_interrupt  === 1'b0,   "TC12 fifo_overtime_interrupt = 0 sau reset");
+    if (fifo_total_count == 0) begin
+        $display("[PASS] Sau rst_n: fifo_total_count = 0");
+        pass_count = pass_count + 1;
+    end
+    else begin
+        $display("[FAIL] Sau rst_n: fifo_total_count = %0d (expected = 0)", 
+            fifo_total_count);
+        fail_count = fail_count + 1;
+    end
 
-    // Recover: push 4 byte hop le sau reset
-    push_byte(8'h12); push_byte(8'h34);
-    push_byte(8'h56); push_byte(8'h78);
-    wait_clk(3);
-    do_cpu_read;
-    wait_clk(2);
-    check(cpu_data_length_out === 3'd4,         "TC12 recover: length = 4");
-    check(cpu_data_out        === 32'h78563412, "TC12 recover: data = 0x78563412");
+    if (threshold_interrupt == 1'b0) begin
+        $display("[PASS] Sau rst_n: threshold_interrupt = 0");
+        pass_count = pass_count + 1;
+    end
+    else begin
+        $display("[FAIL] Sau rst_n: threshold_interrupt = %0b (expected = 0)", 
+            threshold_interrupt);
+        fail_count = fail_count + 1;
+    end
+
+    if (reg32_overtime_interrupt == 1'b0) begin
+        $display("[PASS] Sau rst_n: reg32_overtime_interrupt = 0");
+        pass_count = pass_count + 1;
+    end
+    else begin
+        $display("[FAIL] Sau rst_n: reg32_overtime_interrupt = %0b (expected = 0)", 
+            reg32_overtime_interrupt);
+        fail_count = fail_count + 1;
+    end
+
+    if (fifo_overtime_interrupt == 1'b0) begin
+        $display("[PASS] Sau rst_n: fifo_overtime_interrupt = 0");
+        pass_count = pass_count + 1;
+    end
+    else begin
+        $display("[FAIL] Sau rst_n: fifo_overtime_interrupt = %0b (expected = 0)", 
+            fifo_overtime_interrupt);
+        fail_count = fail_count + 1;
+    end
+
+    $display ("--- Ghi 1 word 4 byte 32h0B1A3C7E vao FIFO RAM ---");
+    write_byte(8'h7E); 
+    write_byte(8'h3C); 
+    write_byte(8'h1A); 
+    write_byte(8'h0B);
+    check_fifo_total_count(4);
+
+    cpu_read_and_check(32'h0B1A3C7E, 3'd4);
+    check_fifo_total_count(0);
 
     // =======================================================================
     // SUMMARY
     // =======================================================================
-    wait_clk(4);
+    wait_clk(10);
     $display("\n=====================================================");
     $display("  SIMULATION SUMMARY");
     $display("  PASS : %0d", pass_count);

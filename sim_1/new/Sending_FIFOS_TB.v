@@ -68,6 +68,8 @@ task cpu_write_word;
     input [31:0] data;
     input [2:0]  length;
     begin
+        $display ("--- CPU ghi 1 word 0x%08h vao FIFO RAM ---", data);
+
         @(posedge clk); #1;
         cpu_data_in     = data;
         cpu_data_length = length;
@@ -78,38 +80,57 @@ task cpu_write_word;
 endtask
 
 // ===========================================================================
+// TASK: Kiem tra fifo_total_count
+// ===========================================================================
+task check_fifo_total_count;
+    input [FIFO_DEPTH_WIDTH+2:0] exp_count;
+
+    begin
+        if (fifo_total_count === exp_count) begin
+            $display("[PASS] fifo_total_count = %0d (expected = %0d)", 
+                fifo_total_count, exp_count);
+            pass_count = pass_count + 1;
+        end
+        else begin
+            $display("[FAIL] fifo_total_count = %0d (expected = %0d)", 
+                fifo_total_count, exp_count);
+            fail_count = fail_count + 1;
+        end
+    end
+endtask
+
+// ===========================================================================
 // TASK: Kiem tra byte gui qua TX_Shift_Register
 // ===========================================================================
 task read_and_check_byte_out;
     input [7:0] exp_data;
     input [FIFO_DEPTH_WIDTH:0] byte_idx;   
-
+    reg data_ok, valid_ok;
+    
     begin
-        while (fifo_valid != 1'b1 )  @(posedge clk);
+        $display ("--- Doc 1 byte 0x%02h tu FIFO RAM ---", exp_data);
 
-        if (fifo_data === exp_data) begin
-            $display("[PASS] Byte[%0d]: fifo_data = 0x%02h (expected = 0x%02h)",
-                byte_idx, fifo_data, exp_data);
-            pass_count = pass_count + 1;
-        end
-        else begin
-            $display("[FAIL] Byte[%0d]: fifo_data = 0x%02h (expected = 0x%02h)",
-                byte_idx, fifo_data, exp_data);
-            fail_count = fail_count + 1;
-        end
+        while (fifo_valid != 1'b1 )  @(posedge clk);
+        data_ok = (fifo_data === exp_data);
 
         @(posedge clk); sr_read = 1'b1;
         @(posedge clk); sr_read = 1'b0;
-        
-        if (fifo_valid == 1'b1) begin
-            $display("[FAIL] Byte[%0d]: fifo_valid = %0b sau khi sr_read = 1", 
-                byte_idx, fifo_valid);
-            fail_count = fail_count + 1;
+
+        valid_ok = (fifo_valid == 1'b0);
+
+        if (data_ok && valid_ok) begin
+            $display("[PASS] Byte[%0d]: 0x%02h doc dung va fifo_valid = 0 sau sr_read", 
+                byte_idx, exp_data);
+            pass_count = pass_count + 1;
         end
         else begin
-            $display("[PASS] Byte[%0d]: fifo_valid = %0b khi sr_read = 1", 
-                byte_idx, fifo_valid);
-            pass_count = pass_count + 1;
+            if (!data_ok)
+                $display("[FAIL] Byte[%0d]: fifo_data = 0x%02h sai (expected = 0x%02h)",
+                    byte_idx, fifo_data, exp_data);
+            if (!valid_ok)
+                $display("[FAIL] Byte[%0d]: fifo_valid = %0b sai sau khi sr_read = 1 (expected = 0)", 
+                    byte_idx, fifo_valid);
+            fail_count = fail_count + 1;
         end
     end
 endtask
@@ -146,26 +167,6 @@ task check_threshold_interrupt;
 endtask
 
 // ===========================================================================
-// TASK: Kiem tra fifo_total_count
-// ===========================================================================
-task check_total_count;
-    input [FIFO_DEPTH_WIDTH+2:0] exp_count;
-
-    begin
-        if (fifo_total_count === exp_count) begin
-            $display("[PASS] fifo_total_count = %0d (expected = %0d)", 
-                fifo_total_count, exp_count);
-            pass_count = pass_count + 1;
-        end
-        else begin
-            $display("[FAIL] fifo_total_count = %0d (expected = %0d)", 
-                fifo_total_count, exp_count);
-            fail_count = fail_count + 1;
-        end
-    end
-endtask
-
-// ===========================================================================
 // MAIN TEST
 // ===========================================================================
 initial begin
@@ -183,13 +184,17 @@ initial begin
     @(posedge clk); #1;
     rst_n = 1'b1;
 
+    $display("========================================================");
+    $display("  TESTBENCH: Sending_FIFOS");
+    $display("========================================================");
+
     // =======================================================================
     // TC1: Ghi 1 word 4 byte 
     // =======================================================================
-    $display("\n=== TC1: Ghi 1 word 4 byte ===");
+    $display("\n=== TC1: Ghi 1 word 4 byte ===\n");
 
     cpu_write_word(32'hDEADBEEF, 3'd4);
-    check_total_count(4); 
+    check_fifo_total_count(4); 
 
     read_and_check_byte_out(8'hEF, 0); 
     read_and_check_byte_out(8'hBE, 1);
@@ -209,13 +214,14 @@ initial begin
     // =======================================================================
     // TC2: Ghi 1 word 2 byte
     // =======================================================================
-    $display("\n=== TC2: Ghi word 2 byte ===");
+    $display("\n=== TC2: Ghi word 2 byte ===\n");
 
     cpu_write_word(32'h00001234, 3'd2);
-    check_total_count(2);
+    check_fifo_total_count(2);
 
     read_and_check_byte_out(8'h34, 0);
     read_and_check_byte_out(8'h12, 1);
+    check_fifo_total_count(0);
 
     if (fifo_valid == 1'b0) begin
         $display("[PASS] fifo_valid = 0 sau khi doc het 2 byte");
@@ -229,34 +235,38 @@ initial begin
     // =======================================================================
     // TC3: Ghi 1 word 4 byte, 1 word 3 byte, 1 word 2 byte
     // =======================================================================
-    $display("\n=== TC3: Ghi 1 word 4 byte, 1 word 3 byte ===");
+    $display("\n=== TC3: Ghi 1 word 4 byte, 1 word 3 byte ===\n");
 
     cpu_write_word(32'hAABBCCDD, 3'd4);
-    check_total_count(4);
+    check_fifo_total_count(4);
     cpu_write_word(32'h00220044, 3'd3);
-    check_total_count(7);
+    check_fifo_total_count(7);
     cpu_write_word(32'h00ff36, 3'd2);
-    check_total_count(9);
+    check_fifo_total_count(9);
 
     read_and_check_byte_out(8'hDD, 0); 
     read_and_check_byte_out(8'hCC, 1);
     read_and_check_byte_out(8'hBB, 2); 
     read_and_check_byte_out(8'hAA, 3); 
+    check_fifo_total_count(5);
 
     read_and_check_byte_out(8'h44, 4); 
     read_and_check_byte_out(8'h00, 5); 
     read_and_check_byte_out(8'h22, 6);
+    check_fifo_total_count(2);
 
     read_and_check_byte_out(8'h36, 7); 
     read_and_check_byte_out(8'hff, 8);
+    check_fifo_total_count(0);
 
     // =======================================================================
     // TC4: Reset giua chung
     // =======================================================================
-    $display("\n=== TC4: Reset giua chung ===");
+    $display("\n=== TC4: Reset giua chung ===\n");
 
     cpu_write_word(32'h89ABCDEF, 3'd4);
     read_and_check_byte_out(8'hEF, 0);
+    check_fifo_total_count(3);
     
     rst_n = 1'b0;
     repeat(5) @(posedge clk); #1;
@@ -280,84 +290,89 @@ initial begin
         fail_count = fail_count + 1;
     end
 
+    check_fifo_total_count(0);
     cpu_write_word(32'h0000007E, 3'd1);
+    check_fifo_total_count(1);
     read_and_check_byte_out(8'h7E, 0);
+    check_fifo_total_count(0);
 
     // =======================================================================
-    // TC5: Kiem tra ngat threshold_interrupt
+    // TC5: Kiem tra threshold_interrupt
     // =======================================================================
-    $display("\n=== TC5: Kiem tra ngat threshold_interrupt ===");
+    $display("\n=== TC5: Kiem tra threshold_interrupt ===\n");
 
     begin : write_over_threshold
         integer i;
         for (i = 0; i < FIFO_THRESHOLD + 1; i = i + 1) begin
-            cpu_write_word({24'h78AB00, i[7:0]}, 3'd4);
+            @(posedge clk); #1;
+            cpu_data_in     = {24'h78AB00, i[7:0]};
+            cpu_data_length = 3'd4;
+            cpu_write       = 1'b1;
+            @(posedge clk); #1;
+            cpu_write = 1'b0;
         end
-        $display("fifo_word_count = %0d, FIFO_THRESHOLD = %0d", i, FIFO_THRESHOLD);
     end
+    $display("--- CPU ghi %0d word vao FIFO RAM ---", FIFO_THRESHOLD + 1);
+    check_fifo_total_count(17 * 4);
 
-    // Khi giam fifo_word_count = FIFO_THRESHOLD - 1, threshold_interrupt phai = 1
     read_and_check_byte_out(8'h00, 0);
     read_and_check_byte_out(8'h00, 1);
     read_and_check_byte_out(8'hAB, 2);
     read_and_check_byte_out(8'h78, 3);
-    // threshold_interrupt chi phat dung 1 clk khi giam xuong duoi FIFO_THRESHOLD
+    check_fifo_total_count(16 * 4);
+
     check_threshold_interrupt();
 
+    $display ("--- Doc %0d byte tu FIFO RAM ---", fifo_total_count);
     begin : read_fifo
         integer h;
-        for (h = 1; h < FIFO_THRESHOLD * 4 + 1; h = h + 1) begin
+        for (h = 0; h < FIFO_THRESHOLD * 4; h = h + 1) begin
             while (fifo_valid != 1'b1)  @(posedge clk);
 
             @(posedge clk); sr_read = 1'b1;
             @(posedge clk); sr_read = 1'b0;
         end
     end
+    check_fifo_total_count(0);
 
     // =======================================================================
     // TC6: FIFO full – ghi FIFO_DEPTH + 1 word
     // =======================================================================
-    $display("\n=== TC6: Kiem tra FIFO full ===");
+    $display("\n=== TC6: Kiem tra FIFO full ===\n");
 
     begin : write_fifo_full
         integer j;
-        for (j = 0; j < FIFO_DEPTH; j = j + 1) begin
-            cpu_write_word({24'hCAFE00, j[7:0]}, 3'd4);
+        for (j = 0; j < FIFO_DEPTH + 1; j = j + 1) begin // + 1 do load vao REGISTER
+            @(posedge clk); #1;
+            cpu_data_in     = {24'hCAFE00, j[7:0]};
+            cpu_data_length = 3'd4;
+            cpu_write       = 1'b1;
+            @(posedge clk); #1;
+            cpu_write = 1'b0;
         end
-        //Them word nay moi full
-        //Boi vi khi write thi 1 word se duoc ghi vao reg32
-        cpu_write_word(32'h12345678, 3'd4);
-        //word tran 
-        cpu_write_word(32'h0000ABCD, 3'd2);
-        
-        $display("fifo_word_count = %0d, FIFO_DEPTH = %0d", j + 2, FIFO_DEPTH);
     end
+    $display("--- CPU ghi %0d word vao FIFO RAM ---", FIFO_DEPTH + 1);
+    check_fifo_total_count(65 * 4);
 
+    cpu_write_word(32'h0000ABCD, 3'd2);
+    check_fifo_total_count(65 * 4);
+
+    $display ("--- Doc %0d byte tu FIFO RAM ---", fifo_total_count);
     begin : read_fifo_all
         integer k;
-        integer timeout;
-        for (k = 0; k < FIFO_DEPTH * 4 + 6; k = k + 1) begin
-            timeout = 0;
-            while ((fifo_valid != 1'b1) && (timeout < 10)) begin
-                @(posedge clk);
-                timeout = timeout + 1;
-            end
+        for (k = 0; k < (FIFO_DEPTH + 1) * 4; k = k + 1) begin
+            while (fifo_valid != 1'b1)  @(posedge clk);
 
-            if (((k == FIFO_DEPTH * 4 + 4) || (k == FIFO_DEPTH * 4 + 5)) && (timeout >= 10)) begin
-                $display("[PASS] word tran khong duoc ghi vao FIFO");
-                pass_count = pass_count + 1;
-            end
-            else begin
-                @(posedge clk); sr_read = 1'b1;
-                @(posedge clk); sr_read = 1'b0;
-            end
+            @(posedge clk); sr_read = 1'b1;
+            @(posedge clk); sr_read = 1'b0;
         end
     end
+    check_fifo_total_count(0);
 
     // =======================================================================
     // SUMMARY
     // =======================================================================
-    repeat(5) @(posedge clk);
+    repeat(10) @(posedge clk);
     $display("\n=====================================================");
     $display("  SIMULATION SUMMARY");
     $display("  PASS : %0d", pass_count);

@@ -105,11 +105,11 @@ generate
     for (i = 0; i < NUM_CHANNELS; i = i + 1) 
         begin : generator_baud_rate
             wire baud = (baud_select[i] == 3'd0) ? baud_en_2400   :
-                           (baud_select[i] == 3'd1) ? baud_en_9600   :
-                           (baud_select[i] == 3'd2) ? baud_en_19200  :
-                           (baud_select[i] == 3'd3) ? baud_en_38400  :
-                           (baud_select[i] == 3'd4) ? baud_en_115200 : 
-                            baud_en_9600;
+                        (baud_select[i] == 3'd1) ? baud_en_9600   :
+                        (baud_select[i] == 3'd2) ? baud_en_19200  :
+                        (baud_select[i] == 3'd3) ? baud_en_38400  :
+                        (baud_select[i] == 3'd4) ? baud_en_115200 : 
+                         baud_en_9600;
             assign baud16_en[i] = baud;
         end
 endgenerate

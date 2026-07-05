@@ -152,7 +152,7 @@ task measure_period;
 endtask
 
 // ============================================================
-// TASK: do period va in PASS/FAIL
+// TASK: Kiem tra period
 // ============================================================
 task verify_period;
     input [3:0]   channel;
@@ -184,7 +184,7 @@ task verify_period;
 endtask
 
 // ============================================================
-// TASK: kiem tra pulse width = 1 cycle
+// TASK: Kiem tra pulse width = 1 cycle
 // ============================================================
 task check_pulse_width;
     input [3:0]   channel;
@@ -229,7 +229,7 @@ initial begin
     // ==========================================================
     // TC1: Reset va trang thai mac dinh
     // ==========================================================
-    $display("\n=== TC1: Reset and Default 9600 (16 kenh) ===");
+    $display("=== TC1: Reset and Default 9600 (16 kenh) ===");
     do_reset;
     
     write_baud(4'd0, 3'd0);
@@ -241,7 +241,6 @@ initial begin
     check_pulse_width(4'd15);
     verify_period(4'd15, DIV_9600, "9600");
     
-
     // ==========================================================
     // TC2: Ghi 5 baud len tung tren kenh 
     // ==========================================================

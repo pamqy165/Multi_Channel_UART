@@ -41,8 +41,7 @@ localparam [2:0]
     START  = 3'd1,
     DATA   = 3'd2,
     CHECK  = 3'd3,
-    STOP   = 3'd4,
-    NOTIFY = 3'd5;
+    STOP   = 3'd4;
 
 reg [2:0]  state;
 reg [3:0]  sample_cnt;
@@ -80,8 +79,6 @@ always @(posedge clk or negedge rst_n) begin
     end
     else begin
         fifo_write <= 1'b0;
-        frame_err  <= 1'b0;
-        parity_err <= 1'b0;
         if (baud16_en) begin
             case (state)
                 IDLE: begin
@@ -90,6 +87,8 @@ always @(posedge clk or negedge rst_n) begin
                     parity_calc <= 1'b0;
                     stop_cnt    <= 2'd0;
                     if (rxd_s == 1'b0) begin
+                        frame_err  <= 1'b0;
+                        parity_err <= 1'b0;
                         state      <= START;
                         sample_cnt <= 4'd0;
                     end
@@ -126,50 +125,29 @@ always @(posedge clk or negedge rst_n) begin
                         sample_cnt <= 4'd0;
                         if ((parity_type == 1'b0 && (parity_calc ^ rxd_s) != 1'b0) ||
                             (parity_type == 1'b1 && (parity_calc ^ rxd_s) != 1'b1)) begin
-                            parity_err  <= 1'b1;
-                            state       <= IDLE;
+                            parity_err <= 1'b1;
                         end
-                        else begin
-                            parity_err  <= 1'b0;
-                            stop_cnt    <= 2'd0;
-                            state       <= STOP;
-                        end
+                        else stop_cnt <= 2'd0;
+                        state <= STOP;
                     end
                     else sample_cnt <= sample_cnt + 1'b1;
                 end
 
                 STOP: begin
                     if (sample_cnt == 4'd15) begin
-                        sample_cnt <= 4'd0;
-                        if (rxd_s != 1'b1) begin
-                            frame_err <= 1'b1;
-                            state     <= IDLE;
-                        end
-                        else begin
-                            stop_cnt <= stop_cnt + 1'b1;
-                            if (stop_cnt == (stop_bits - 1'b1)) begin
-                                fifo_data <= shift_reg >> (8 - DATA_BITS);
-                                fifo_write <= 1'b1;
-                                state     <= NOTIFY;
-                            end
+                        sample_cnt  <= 4'd0;
+                        stop_cnt    <= stop_cnt + 1'b1;
+                        if (rxd_s != 1'b1) frame_err <= 1'b1;
+                        if (stop_cnt == (stop_bits - 1'b1)) begin
+                            if (!parity_err && !frame_err && rxd_s == 1'b1) fifo_write <= 1'b1;
+                            fifo_data   <= shift_reg >> (8 - DATA_BITS);
+                            state       <= IDLE;
                         end
                     end
                     else sample_cnt <= sample_cnt + 1'b1;
                 end
 
-                NOTIFY: begin
-                    if (rxd_s == 1'b0) begin
-                        shift_reg   <= 8'd0;
-                        bit_cnt     <= 4'd0;
-                        parity_calc <= 1'b0;
-                        stop_cnt    <= 2'd0;
-                        sample_cnt  <= 4'd0;
-                        state       <= START;
-                    end
-                    else state <= IDLE;
-                end
-
-                default: state <= IDLE;
+                default: state <= IDLE; 
             endcase
         end
     end

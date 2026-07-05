@@ -53,8 +53,11 @@ initial clk = 0;
 always #10 clk = ~clk;
 
 parameter CLK_FREQ = 50_000_000;
-parameter DIV_9600 = CLK_FREQ / (9600 * 16);  // = 325
+parameter DIV_115200 = CLK_FREQ / (115200 * 16);  // = 325
 
+// ===========================================================================
+// BAUD16 GENERATOR - 115200 baud
+// ===========================================================================
 reg [10:0] baud_counter;
 
 always @(posedge clk or negedge rst_n) begin
@@ -64,7 +67,7 @@ always @(posedge clk or negedge rst_n) begin
     end
     else begin
         baud16_en <= 1'b0;
-        if (baud_counter == DIV_9600 - 1) begin
+        if (baud_counter == DIV_115200 - 1) begin
             baud_counter <= 0;
             baud16_en    <= 1'b1;
         end
@@ -119,10 +122,11 @@ task load_fifo_data;
         parity_en   = p_en;
         parity_type = p_type;
         stop_bits   = s_bits;
+        
         fifo_data   = data;
         fifo_valid  = 1'b1;
 
-        $display("\n--- LOAD DATA = 0x%02h ---", data);
+        $display("--- LOAD DATA = 0x%02h ---", data);
 
         while (sr_read != 1'b1) @(posedge clk);
         @(posedge clk); fifo_valid = 1'b0;
@@ -153,7 +157,7 @@ task check_tx_frame;
 
     begin
         $display("--- Kiem tra DATA 0x%02h ---", data);
-
+        
         start_ok  = 1'b0;
         data_ok   = 1'b0;
         parity_ok = 1'b0;
@@ -161,7 +165,6 @@ task check_tx_frame;
         received  = 8'd0;
 
         while (txd != 1'b0) @(posedge clk);
-
         wait_ticks(8);
         if (txd == 1'b0) begin
             start_ok = 1'b1;
@@ -191,42 +194,61 @@ task check_tx_frame;
             if (txd == 1'b1) stop_ok = 1'b1;
         end
         wait_ticks(8);
- 
-        if (start_ok) begin
-            $display("[PASS] 0x%02h start bit dung", data);
+        
+        if (exp_en && start_ok && data_ok && parity_ok && stop_ok) begin
+            $display("[PASS] 0x%02h du lieu gui dung", data);
             pass_count = pass_count + 1;
-        end 
-        else begin
+        end
+        else if (!exp_en && start_ok && data_ok && stop_ok) begin
+                $display("[PASS] 0x%02h du lieu gui dung", data);
+                pass_count = pass_count + 1;
+        end
+        else if (!start_ok ) begin
             $display("[FAIL] 0x%02h start bit sai", data);
             fail_count = fail_count + 1;
         end
- 
-        if (data_ok) begin
-            $display("[PASS] 0x%02h data bits dung", data);
-            pass_count = pass_count + 1;
-        end 
-        else begin
-            $display("[FAIL] 0x%02h data bits sai", data);
+        else if (!data_ok) begin
+            $display("[FAIL] 0x%02h data bits gui sai", data);
             fail_count = fail_count + 1;
         end
- 
-        if (exp_en) begin
-            if (parity_ok) begin
-                $display("[PASS] 0x%02h parity bit dung", data);
-                pass_count = pass_count + 1;
-            end 
-            else begin
-                $display("[FAIL] 0x%02h parity bit sai", data);
-                fail_count = fail_count + 1;
-            end
+        else if (exp_en && !parity_ok) begin
+            $display("[FAIL] 0x%02h parity bit gui sai", data);
+            fail_count = fail_count + 1;
         end
- 
-        if (stop_ok) begin
-            $display("[PASS] 0x%02h stop bit dung", data);
+        else if (!stop_ok) begin
+            $display("[FAIL] 0x%02h stop bit gui sai", data);
+            fail_count = fail_count + 1;
+        end
+    end
+endtask
+
+// ===========================================================================
+// TASK: Kiem tra txd va tx_busy sau khi gui xong
+// ===========================================================================
+task check_txd_and_tx_busy;
+    input exp_txd;
+    input exp_tx_busy;
+    begin
+        #1;
+        if (txd == exp_txd) begin
+            $display("[PASS] txd = %0b sau khi gui xong (expected = %0b)", 
+                txd, exp_txd);
             pass_count = pass_count + 1;
-        end 
+        end
         else begin
-            $display("[FAIL] 0x%02h stop bit sai", data);
+            $display("[FAIL] txd = %0b sau khi gui xong (expected = %0b)", 
+                txd, exp_txd);
+            fail_count = fail_count + 1;
+        end
+
+        if (tx_busy == exp_tx_busy) begin
+            $display("[PASS] tx_busy = %0b sau khi gui xong (expected = %0b)", 
+                tx_busy, exp_tx_busy);
+            pass_count = pass_count + 1;
+        end
+        else begin
+            $display("[FAIL] tx_busy = %0b sau khi gui xong (expected = %0b)", 
+                tx_busy, exp_tx_busy);
             fail_count = fail_count + 1;
         end
     end
@@ -251,10 +273,14 @@ initial begin
     @(posedge clk); #1;
     rst_n = 1'b1;
 
+    $display("========================================================");
+    $display("  TESTBENCH: TX_Shift_Register");
+    $display("========================================================");
+
     // =============================================================================================
     // TC1 - No parity, 1 stop bit: 4 byte dac trung (0x55, 0xAA, 0x00, 0xFF)
     // =============================================================================================
-    $display("\n----- TC1: No parity, 1 stop, 4 byte (0x55/0xAA/0x00/0xFF) -----");
+    $display("=== TC1: No parity, 1 stop, 4 byte (0x55/0xAA/0x00/0xFF) ===\n");
 
     load_fifo_data(8'h55, 1'b0, 1'b0, 2'b01);
     check_tx_frame(8'h55, 1'b0, 1'b0, 2'b01);
@@ -271,7 +297,7 @@ initial begin
     // ===========================================================================
     // TC2 - Parity even, 2 stop bit
     // ===========================================================================
-    $display("\n----- TC2: Parity even, 2 stop bit -----");
+    $display("\n=== TC2: Parity even, 2 stop bit ===\n");
  
     load_fifo_data(8'hA5, 1'b1, 1'b0, 2'b10);
     check_tx_frame(8'hA5, 1'b1, 1'b0, 2'b10);
@@ -282,18 +308,32 @@ initial begin
     // ===========================================================================
     // TC3: Parity odd, 1 stop bit
     // ===========================================================================
-    $display("\n===== TC3: Parity odd, 1 stop bit =====");
+    $display("\n=== TC3: Parity odd, 1 stop bit ===\n");
  
     load_fifo_data(8'h81, 1'b1, 1'b1, 2'b01);
     check_tx_frame(8'h81, 1'b1, 1'b1, 2'b01);
  
     load_fifo_data(8'h7E, 1'b1, 1'b1, 2'b01);
     check_tx_frame(8'h7E, 1'b1, 1'b1, 2'b01);
+
+    // ===========================================================================
+    // TC4: Gui 2 byte du lieu lien tuc, Parity odd, 2 stop bit
+    // ===========================================================================
+    $display("\n=== TC4: Gui 2 byte du lieu lien tuc, Parity odd, 2 stop bit ===\n");
  
+    load_fifo_data(8'h56, 1'b1, 1'b1, 2'b10);
+    fork
+        load_fifo_data(8'hF3, 1'b1, 1'b1, 2'b10);
+        check_tx_frame(8'h56, 1'b1, 1'b1, 2'b10);
+    join
+    check_tx_frame(8'hF3, 1'b1, 1'b1, 2'b10);
+    
+    check_txd_and_tx_busy(1, 0);
+
     // ===========================================================================
-    // TC4: Reset giua frame
+    // TC5: Reset giua frame
     // ===========================================================================
-    $display("\n===== TC4: Reset giua frame =====");
+    $display("\n=== TC5: Reset giua frame ===\n");
 
     parity_en   = 1'b0;
     parity_type = 1'b0;
@@ -308,34 +348,16 @@ initial begin
     rst_n = 1'b0;
     repeat(10) @(posedge clk); #1;
     rst_n = 1'b1;
-    
-    if (txd != 1'b1) $display("Sau rst_n txd = %0d sai logic", txd);
-    else $display("Sau rst_n txd = %0d dung logic", txd);
-    
+
+    check_txd_and_tx_busy(1, 0);
     if (sr_read != 1'b0) $display("Sau rst_n sr_read = %0d sai logic", sr_read);
     else $display("Sau rst_n sr_read = %0d dung logic", sr_read);
-    
-    if (tx_busy != 1'b0) $display("Sau rst_n tx_busy = %0d sai logic", tx_busy);
-    else $display("Sau rst_n tx_busy = %0d dung logic", tx_busy);
-
-    // ===========================================================================
-    // TC5: Gui 2 byte du lieu lien tuc, Parity odd, 2 stop bit
-    // ===========================================================================
-    $display("\n===== TC5: Gui 2 byte du lieu lien tuc, Parity odd, 2 stop bit =====");
- 
-    load_fifo_data(8'h56, 1'b1, 1'b1, 2'b10);
-    fork
-        load_fifo_data(8'hF3, 1'b1, 1'b1, 2'b10);
-        check_tx_frame(8'h56, 1'b1, 1'b1, 2'b10);
-    join
-    check_tx_frame(8'hF3, 1'b1, 1'b1, 2'b10);
-    
   
     // =============================================================================================
     // SUMMARY
     // =============================================================================================
     wait_ticks(16);
-    $display("\n=====================================================");
+    $display("\n====================================================");
     $display("  SIMULATION SUMMARY");
     $display("  PASS : %0d", pass_count);
     $display("  FAIL : %0d", fail_count);
@@ -344,7 +366,7 @@ initial begin
         $display("  RESULT: ALL TESTS PASSED");
     else
         $display("  RESULT: %0d TEST(S) FAILED - check waveform", fail_count);
-    $display("=====================================================");
+    $display("===================================================");
     $finish;
 end
 

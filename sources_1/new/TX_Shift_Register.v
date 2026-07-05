@@ -41,8 +41,7 @@ localparam [2:0]
     START  = 3'd1,
     SEND   = 3'd2,
     PARITY = 3'd3,
-    STOP   = 3'd4,
-    NOTIFY = 3'd5;
+    STOP   = 3'd4;
 
 reg [2:0]  state;
 reg [7:0]  shift_reg;
@@ -81,80 +80,77 @@ always @(posedge clk or negedge rst_n) begin
                         xor_result <= ^fifo_data[DATA_BITS-1:0];
                         sr_read    <= 1'b1;
                         tx_busy    <= 1'b1;
+                        txd        <= 1'b0;
+                        sample_cnt <= 4'd0;
                         state      <= START;
                     end
                 end
 
                 START: begin
                     if (sample_cnt == 4'd15) begin
-                        sample_cnt <= 4'd0;
-                        state      <= SEND;
+                        txd         <= shift_reg[0];
+                        sample_cnt  <= 4'd0;
+                        state       <= SEND;
                     end
-                    else begin
-                        if (sample_cnt == 4'd0) txd <= 1'b0; 
-                        sample_cnt <= sample_cnt + 1'b1;
-                    end
+                    else sample_cnt <= sample_cnt + 1'b1;
                 end
 
                 SEND: begin
                     if (sample_cnt == 4'd15) begin
-                        sample_cnt <= 4'd0;
-                        shift_reg  <= {1'b0, shift_reg[7:1]};
-                        bit_cnt    <= bit_cnt + 1'b1;
+                        txd         <= shift_reg[0];
+                        sample_cnt  <= 4'd0;
+                        bit_cnt     <= bit_cnt + 1'b1;
                         if (bit_cnt == (DATA_BITS - 1)) begin
-                            if (parity_en) state <= PARITY;
+                            if (parity_en) begin
+                                txd     <= parity_bit;
+                                state   <= PARITY;
+                            end
                             else begin
-                                stop_cnt <= 2'd0;
-                                state    <= STOP;
+                                txd         <= 1'b1;
+                                stop_cnt    <= 2'd0;
+                                state       <= STOP;
                             end
                         end
                     end
                     else begin
-                        if (sample_cnt == 4'd0) txd <= shift_reg[0];
+                        if (sample_cnt == 4'd0) shift_reg <= {1'b0, shift_reg[7:1]};
                         sample_cnt <= sample_cnt + 1'b1;
                     end
                 end
     
                 PARITY: begin
                     if (sample_cnt == 4'd15) begin
+                        txd        <= 1'b1;
                         sample_cnt <= 4'd0;
                         stop_cnt   <= 2'd0;
                         state      <= STOP;
                     end
-                    else begin
-                        if (sample_cnt == 4'd0) txd <= parity_bit;
-                        sample_cnt <= sample_cnt + 1'b1;
-                    end
+                    else sample_cnt <= sample_cnt + 1'b1;
                 end
 
                 STOP: begin
                     if (sample_cnt == 4'd15) begin
+                        txd         <= 1'b1;
                         sample_cnt  <= 4'd0;
                         stop_cnt    <= stop_cnt + 1'b1;
                         if (stop_cnt == (stop_bits - 1'b1)) begin
-                            state   <= NOTIFY;
+                            if (fifo_valid) begin
+                                shift_reg  <= fifo_data;
+                                xor_result <= ^fifo_data[DATA_BITS-1:0];
+                                sr_read    <= 1'b1;
+                                tx_busy    <= 1'b1;
+                                bit_cnt    <= 4'd0;
+                                txd        <= 1'b0;
+                                sample_cnt <= 4'd0;
+                                state      <= START;
+                            end
+                            else begin
+                                tx_busy <= 1'b0;
+                                state   <= IDLE;
+                            end
                         end
                     end
-                    else begin
-                        if (sample_cnt == 4'd0) txd <= 1'b1;
-                        sample_cnt <= sample_cnt + 1'b1;
-                    end
-                end
-
-                NOTIFY: begin
-                    if (fifo_valid) begin
-                        shift_reg  <= fifo_data;
-                        xor_result <= ^fifo_data[DATA_BITS-1:0];
-                        sr_read    <= 1'b1;
-                        tx_busy    <= 1'b1;
-                        bit_cnt    <= 4'd0;
-                        sample_cnt <= 4'd0;
-                        state      <= START;
-                    end
-                    else begin
-                        tx_busy <= 1'b0;
-                        state   <= IDLE;
-                    end
+                    else sample_cnt <= sample_cnt + 1'b1;
                 end
 
                 default: state <= IDLE;

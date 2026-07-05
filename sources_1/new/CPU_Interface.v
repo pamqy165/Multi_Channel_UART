@@ -24,13 +24,13 @@ module CPU_Interface #(
     parameter NUM_CHANNELS           = 16,
     parameter CHANNEL_WIDTH          = 4,
     parameter DATA_BITS              = 8,
-    parameter FIFO_DEPTH             = 16,
-    parameter FIFO_DEPTH_WIDTH       = 4,
+    parameter FIFO_DEPTH             = 64,
+    parameter FIFO_DEPTH_WIDTH       = 6,
     parameter FIFO_THRESHOLD         = 16,
-    parameter REG32_OVERTIME_TIMEOUT = 262_144,
-    parameter REG32_OVERTIME_WIDTH   = 18,
-    parameter FIFO_OVERTIME_TIMEOUT  = 1_048_576,
-    parameter FIFO_OVERTIME_WIDTH    = 20,
+    parameter REG32_OVERTIME_TIMEOUT = 16 * 12 + 20,       // Doi max 12 bit
+    parameter REG32_OVERTIME_WIDTH   = 8,
+    parameter FIFO_OVERTIME_TIMEOUT  = 16 * 12 * 4 + 20,   // Doi max 1 word
+    parameter FIFO_OVERTIME_WIDTH    = 10,
     parameter IC_FIFO_DEPTH          = 16,
     parameter IC_FIFO_WIDTH          = 3
 )(
@@ -58,13 +58,12 @@ module CPU_Interface #(
     output wire                         interrupt_signal,
     output wire [1:0]                   interrupt_type,
     output wire [CHANNEL_WIDTH-1:0]     interrupt_channel,
+    output wire [NUM_CHANNELS-1:0]      baud16_en,
     output wire [NUM_CHANNELS-1:0]      tx_busy,
     output wire [NUM_CHANNELS-1:0]      tx_threshold_interrupt,
     output wire [NUM_CHANNELS-1:0]      rx_threshold_interrupt,
     output wire [NUM_CHANNELS-1:0]      rx_reg32_overtime_interrupt,
-    output wire [NUM_CHANNELS-1:0]      rx_fifo_overtime_interrupt,
-    output wire [NUM_CHANNELS-1:0][FIFO_DEPTH_WIDTH+2:0] tx_fifo_total_count,
-    output wire [NUM_CHANNELS-1:0][FIFO_DEPTH_WIDTH+2:0] rx_fifo_total_count
+    output wire [NUM_CHANNELS-1:0]      rx_fifo_overtime_interrupt
 );
 
 localparam REG_TX_WRITE = 3'h0;
@@ -80,7 +79,6 @@ wire [2:0]  rx_data_length_out [0:NUM_CHANNELS-1];
 
 wire cpu_ack = cpu_write && (select_reg == REG_IC_ACK);
 
-wire [NUM_CHANNELS-1:0]     baud16_en;
 wire [CHANNEL_WIDTH-1:0]    cpu_baud_channel = select_channel;
 wire cpu_baud_write = cpu_write && (select_reg == REG_BAUD)
                       && (select_channel < NUM_CHANNELS);
@@ -89,6 +87,8 @@ wire [NUM_CHANNELS-1:0] tx_threshold_int;
 wire [NUM_CHANNELS-1:0] rx_threshold_int;
 wire [NUM_CHANNELS-1:0] rx_reg32_overtime_int;
 wire [NUM_CHANNELS-1:0] rx_fifo_overtime_int;
+wire [FIFO_DEPTH_WIDTH+2:0] tx_fifo_total_count [NUM_CHANNELS-1:0];
+wire [FIFO_DEPTH_WIDTH+2:0] rx_fifo_total_count [NUM_CHANNELS-1:0];
 
 reg [3:0] channel_config [0:NUM_CHANNELS-1];
 
@@ -132,8 +132,26 @@ always @(posedge clk or negedge rst_n) begin
         else if (cpu_ack)     interrupt_request_r <= 1'b0;
     end
 end
-
 assign interrupt_request = interrupt_request_r;
+
+reg rx_read_valid_prev;
+reg [CHANNEL_WIDTH-1:0] rx_read_ch_prev; 
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        rx_read_valid_prev <= 1'b0;
+        rx_read_ch_prev    <= {CHANNEL_WIDTH{1'b0}};
+    end
+    else begin
+        rx_read_valid_prev <= 1'b0;
+        rx_read_ch_prev    <= {CHANNEL_WIDTH{1'b0}};
+
+        if (cpu_read && (select_reg == REG_RX_READ)
+            && (select_channel < NUM_CHANNELS)) begin
+            rx_read_valid_prev <= 1'b1;
+            rx_read_ch_prev    <= select_channel;
+        end
+    end
+end
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -143,10 +161,9 @@ always @(posedge clk or negedge rst_n) begin
     end
     else begin
         cpu_read_valid <= 1'b0;
-        if (cpu_read && (select_reg == REG_RX_READ)
-            && (select_channel < NUM_CHANNELS)) begin
-            cpu_read_data   <= rx_data_out[select_channel];
-            cpu_read_length <= rx_data_length_out[select_channel];
+        if (rx_read_valid_prev) begin
+            cpu_read_data   <= rx_data_out[rx_read_ch_prev];
+            cpu_read_length <= rx_data_length_out[rx_read_ch_prev];
             cpu_read_valid  <= 1'b1;
         end
     end
@@ -162,7 +179,7 @@ Baud_Rate_Generator #(
     .cpu_baud_write   (cpu_baud_write),
     .cpu_baud_select  (cpu_baud_select),
     .cpu_baud_channel (cpu_baud_channel),
-    .baud16_en       (baud16_en)
+    .baud16_en        (baud16_en)
 );
 
 Interrupt_Controller #(
